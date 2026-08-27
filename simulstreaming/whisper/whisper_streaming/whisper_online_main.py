@@ -82,11 +82,19 @@ def asr_factory(args, factory=None):
 def set_logging(args,logger):
     logging.basicConfig(
         # this format would include module name:
-        #    format='%(levelname)s\t%(name)s\t%(message)s')
-            format='%(levelname)s\t%(message)s')
+        #    format='%(asctime)s.%(msecs)03d\t%(levelname)s\t%(name)s\t%(message)s')
+            format='%(asctime)s.%(msecs)03d\t%(levelname)s\t%(message)s',
+            datefmt='%H:%M:%S')
     logger.setLevel(args.log_level)
-    logging.getLogger("simul_whisper").setLevel(args.log_level)
-    logging.getLogger("whisper_streaming").setLevel(args.log_level)
+    # Must be the real dotted module names. Every module does getLogger(__name__),
+    # which under this layout yields "simulstreaming.whisper.simul_whisper.simul_whisper"
+    # and friends -- so the bare leaf names previously used here configured two orphan
+    # loggers nothing writes to, while the real ones kept no level of their own and
+    # inherited root's WARNING. That silently dropped every debug/info line in the
+    # decoder, which is why "no online update" never appeared in any log. Setting the
+    # top-level package covers all descendants. Note basicConfig above installs its
+    # handler at level 0, so the handler was never the filter here -- the logger was.
+    logging.getLogger("simulstreaming").setLevel(args.log_level)
 
 
 def simulation_args(parser):

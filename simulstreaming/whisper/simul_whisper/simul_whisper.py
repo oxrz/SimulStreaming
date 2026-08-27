@@ -2,6 +2,7 @@
 
 import os
 import logging
+import contextlib
 
 import torch
 import torch.nn.functional as F
@@ -43,6 +44,8 @@ class PaddedAlignAttWhisper:
         self.model = load_model(name=model_name, download_root=model_path)
 
         logger.info(f"Model dimensions: {self.model.dims}")
+
+        self.fp16 = self._resolve_fp16(getattr(cfg, "fp16", True))
 
         self.decode_options = DecodingOptions(
             language = cfg.language, 
@@ -121,10 +124,6 @@ class PaddedAlignAttWhisper:
         
         self.last_attend_frame = -self.cfg.rewind_threshold
 
-        if self.cfg.max_context_tokens is None:
-            self.max_context_tokens = self.max_text_len
-        else:
-            self.max_context_tokens = self.cfg.max_context_tokens
         self.init_context()
 
         # decoder type: greedy or beam
@@ -147,6 +146,19 @@ class PaddedAlignAttWhisper:
             num_languages=self.model.num_languages,
             task=self.decode_options.task
         )
+
+    @property
+    def max_context_tokens(self):
+        """The context cap in effect right now.
+
+        Read through cfg on every access rather than copied in __init__, so a value
+        the session header sets for one connection reaches the decoder without the
+        model being rebuilt. None means "no cap of my own": fall back to the
+        decoder's own text-context length, which trim_context bounds against anyway.
+        """
+        if self.cfg.max_context_tokens is None:
+            return self.max_text_len
+        return self.cfg.max_context_tokens
 
     def init_context(self):
         kw = {'tokenizer': self.tokenizer, 
@@ -172,10 +184,18 @@ class PaddedAlignAttWhisper:
         self.tokens = [self.initial_tokens]
 
     def trim_context(self):
-        logger.info("Trimming context")
+        # These three records were logger.info. trim_context() runs once per emission as soon
+        # as --static_init_prompt raises the context floor -- 153 calls in a 151s run versus 0
+        # without the prompt -- so at the DEFAULT log level they put three log writes plus a
+        # full rebuild of the context string on the critical path of every single emission.
+        # DEBUG keeps them available for measurement runs and takes them out of production.
+        logger.debug("Trimming context")
         c = len(self.context.as_token_ids()) - len(self.context.prefix_token_ids)
 #        logger.debug(f"c= {len(self.context.as_token_ids())}, {len(self.context.prefix_token_ids)}")
-        logger.info(f"Context text: {self.context.as_text()}")
+        if logger.isEnabledFor(logging.DEBUG):
+            # Guarded rather than merely demoted: as_text() is a method call, so it would still
+            # be paid as an argument even when the record itself is discarded.
+            logger.debug(f"Context text: {self.context.as_text()}")
 #        logger.debug(f"Context tensor: {self.context.as_tensor()}")
         l = sum(t.shape[1] for t in self.tokens) + c
 #        logger.debug(f"len {l}, c {c}, max_context_tokens {self.max_context_tokens}")
@@ -192,7 +212,8 @@ class PaddedAlignAttWhisper:
             if t == 0:
                 break
 #        logger.debug(f"len {l}, c {c}, max_context_tokens {self.max_context_tokens}")
-        logger.info(f"Context after trim: {self.context.text} (len: {l})")
+        if logger.isEnabledFor(logging.DEBUG):
+            logger.debug(f"Context after trim: {self.context.text} (len: {l})")
 
 
     def logits(self, tokens: torch.Tensor, audio_features: torch.Tensor) -> torch.Tensor:
@@ -329,8 +350,39 @@ class PaddedAlignAttWhisper:
 
     ### transcription / translation
 
+    def _resolve_fp16(self, requested):
+        '''fp16 is only meaningful on CUDA; asking for it elsewhere is a no-op, not an error.'''
+        if not requested:
+            logger.info("fp16 autocast disabled by config; running inference in fp32")
+            return False
+        device = self.model.device
+        if device.type != "cuda":
+            logger.info(f"fp16 autocast not applicable on device {device}; running inference in fp32")
+            return False
+        logger.info("fp16 autocast enabled for inference")
+        return True
+
+    def _amp(self):
+        '''Autocast context for the inference path.
+
+        Measured on gfx1100 / ROCm 6.3 with large-v3: 3.5x faster per iteration
+        (p50 0.72s -> 0.21s, RTF 0.48 -> 0.14) with word-identical transcripts.
+
+        This is autocast rather than model.half() on purpose: the weights and the
+        mel input stay fp32, so nothing in the surrounding audio/feature plumbing
+        needs a dtype change, and autocast keeps the ops that want fp32 (softmax,
+        layer norm, the -inf logit masking in lang_id) in fp32 by itself.
+        '''
+        if not self.fp16:
+            return contextlib.nullcontext()
+        return torch.autocast(device_type="cuda", dtype=torch.float16)
+
     @torch.no_grad()
     def infer(self, is_last=False):
+        with self._amp():
+            return self._infer(is_last=is_last)
+
+    def _infer(self, is_last=False):
         new_segment = True
         if len(self.segments) == 0:
             logger.debug("No segments, nothing to do")

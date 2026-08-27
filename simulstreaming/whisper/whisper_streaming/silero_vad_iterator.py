@@ -135,7 +135,12 @@ if __name__ == "__main__":
     import torch
     model, _ = torch.hub.load(
         repo_or_dir='snakers4/silero-vad',
-        model='silero_vad'
+        model='silero_vad',
+        # Required going forward: torch.hub refuses an un-whitelisted repo once
+        # trust_repo is enforced, and ~/.cache/torch/hub/trusted_list is empty
+        # here, so VAD loading would break on a torch upgrade with no code
+        # change on our side.
+        trust_repo=True,
     )
     vac = FixedVADIterator(model)
 #   vac = VADIterator(model)  # the second case crashes with this

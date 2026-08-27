@@ -16,6 +16,7 @@ class SimulWhisperConfig:
     init_prompt: str = field(default=None)
     static_init_prompt: str = field(default=None)
     max_context_tokens: int = field(default=None)
+    fp16: bool = field(default=True, metadata={"help": "Run inference under fp16 autocast on CUDA. Ignored on other devices."})
 
     logdir: str = field(default="logdir", metadata={"help": "Directory to save audio segments and tokens for debugging purposes."})
 

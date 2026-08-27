@@ -1,0 +1,43 @@
+# Upstream ships no .gitignore, so this fork adds one. Everything below is
+# generated, downloaded, or captured -- none of it is authored here. Without it
+# `git add -A` on this checkout stages a 3 GB model file, 46 MB of server logs and
+# an 8 MB wav, which both bloats the branch and buries the real changes.
+#
+# Nothing here can hide an upstream file: a path already tracked stays tracked
+# regardless of what this file says.
+
+# Python bytecode
+__pycache__/
+*.py[cod]
+
+# Model weights -- downloaded, GB-scale. large-v3.pt is 3 GB.
+*.pt
+*.pth
+*.bin
+*.ckpt
+*.safetensors
+
+# Server logs, and the decoder's own jsonl output. .logs/ is where they are
+# collected; the extension rules stay as a net, because a server is often started
+# with its output tee'd somewhere else entirely.
+.logs/
+*.log
+*.log.*
+*.jsonl
+
+# Audio: test material, and captures written by --dump-audio-dir. Test material
+# belongs in its own repo rather than beside the code -- a wav inside a code diff
+# is not reviewable, and the dump directory grows ~120 MB per measurement session.
+*.wav
+*.mp3
+*.flac
+*.m4a
+dumps/
+
+# Backups left beside a file that was edited in place
+*.bak*
+
+# Deliberately NOT ignored, since they are authored and belong on the branch:
+#   test_handshake.py   -- 36 checks over the SSCFG1 per-connection session header
+# Left untracked and undecided (scratch -- keep or delete before committing):
+#   test_session_client.py, triton_test.py
